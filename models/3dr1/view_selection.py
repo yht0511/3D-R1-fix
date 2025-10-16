@@ -49,19 +49,23 @@ class DynamicViewSelection(nn.Module):
         """
         # SText→3D: Text-to-3D relevance score
         # Measures how well the view aligns with the textual description
-        text_relevance = F.cosine_similarity(view_features, text_features, dim=-1)
+        text_relevance = F.cosine_similarity(view_features.float(), text_features.float(), dim=-1)
         
         # SImage→3D: Coverage score
         # Measures how well the view covers the 3D scene content
-        coverage = torch.sigmoid(self.coverage_net(view_features).squeeze(-1))
+        coverage = torch.sigmoid(self.coverage_net(view_features.float()).squeeze(-1))
         
         # SCLIP: CLIP alignment score
         # Measures semantic alignment between view and text using CLIP
         # This is different from text_relevance as it uses CLIP's semantic understanding
         if point_cloud_features is not None:
             # If we have point cloud features, compute alignment with 3D content
-            clip_alignment = F.cosine_similarity(view_features, point_cloud_features.mean(0, keepdim=True), dim=-1)
+            point_cloud_features = point_cloud_features.float()
+            clip_alignment = F.cosine_similarity(view_features.float(), point_cloud_features.mean(0, keepdim=True), dim=-1)
         else:
+            # Otherwise, use a different CLIP-based alignment
+            clip_alignment = F.cosine_similarity(view_features.float(), text_features.float(), dim=-1) * 0.8  # Different weight
+        
             # Otherwise, use a different CLIP-based alignment
             clip_alignment = F.cosine_similarity(view_features, text_features, dim=-1) * 0.8  # Different weight
         
@@ -85,8 +89,8 @@ class DynamicViewSelection(nn.Module):
             num_candidates: Number of candidate views to generate
         """
         # Sample camera positions around the point cloud
-        center = point_cloud.mean(0)
-        radius = torch.norm(point_cloud - center, dim=1).max()
+        center = point_cloud[:, :3].mean(0)
+        radius = torch.norm(point_cloud[:, :3] - center, dim=1).max()
         
         # Generate camera parameters for different viewpoints
         camera_params_list = []
@@ -103,11 +107,12 @@ class DynamicViewSelection(nn.Module):
             z = center[2] + radius * 1.5 * height
             
             camera_pos = torch.tensor([x, y, z])
-            look_at = center
+            look_at = center[:3].to(device=self.device)
+            camera_pos = camera_pos.to(device=self.device)
             
             # Calculate camera orientation
             forward = F.normalize(look_at - camera_pos, dim=-1)
-            right = F.normalize(torch.cross(forward, torch.tensor([0, 0, 1.0])), dim=-1)
+            right = F.normalize(torch.cross(forward, torch.tensor([0, 0, 1.0], device=self.device)), dim=-1)
             up = F.normalize(torch.cross(right, forward), dim=-1)
             
             # Create rotation matrix
@@ -122,7 +127,7 @@ class DynamicViewSelection(nn.Module):
         
         # Render all views using the proper renderer
         rendered_images = self.renderer.render_multiple_views(
-            point_cloud, camera_params_list
+            point_cloud[:, :3], camera_params_list
         )
         
         return rendered_images
@@ -133,17 +138,31 @@ class DynamicViewSelection(nn.Module):
         # Preprocess images for CLIP
         processed_images = []
         for img in rendered_images:
-            # Convert tensor to PIL Image
-            img_np = img.cpu().numpy()
-            img_np = (img_np - img_np.min()) / (img_np.max() - img_np.min()) * 255
-            img_np = img_np.astype(np.uint8)
+            # Renderer outputs (C, H, W), PIL expects (H, W, C). Permute dimensions.
+            img_for_pil = img.permute(1, 2, 0).cpu().numpy()
+
+            # Normalize to [0, 1] and scale to [0, 255] for uint8 conversion
+            # Add a small epsilon to avoid division by zero for single-color images
+            denominator = img_for_pil.max() - img_for_pil.min()
+            if denominator > 1e-6:
+                img_normalized = (img_for_pil - img_for_pil.min()) / denominator
+            else:
+                img_normalized = np.zeros_like(img_for_pil)
+
+            img_np = (img_normalized * 255).astype(np.uint8)
+            
+            # Convert to PIL Image
             pil_img = Image.fromarray(img_np)
             
             # Apply CLIP preprocessing
             processed_img = self.clip_preprocess(pil_img)
             processed_images.append(processed_img)
         
-        processed_images = torch.stack(processed_images)
+        if not processed_images:
+            # CLIP features are 512-dimensional for ViT-B/32
+            return torch.empty(0, 512, device=self.device)
+
+        processed_images = torch.stack(processed_images).to(self.device)
         
         # Encode with CLIP
         with torch.no_grad():
@@ -151,6 +170,39 @@ class DynamicViewSelection(nn.Module):
         
         return view_features
     
+    def _encode_text_with_clip(self, text: str):
+        """Encodes text with CLIP, handling long texts by chunking."""
+        try:
+            # Try to encode the whole text directly
+            tokens = clip.tokenize([text]).to(self.device)
+            with torch.no_grad():
+                return self.clip_model.encode_text(tokens)
+        except RuntimeError:
+            # If it fails, the text is too long. Proceed with chunking.
+            print("[INFO] Text is too long for CLIP, chunking...")
+            
+            # Simple chunking strategy: split by words
+            words = text.split()
+            # Group words into chunks of 60. This is a heuristic.
+            chunk_size = 30
+            chunks = [" ".join(words[i:i+chunk_size]) for i in range(0, len(words), chunk_size)]
+            
+            # Tokenize and encode each chunk
+            try:
+                tokens = clip.tokenize(chunks).to(self.device)
+                with torch.no_grad():
+                    chunk_features = self.clip_model.encode_text(tokens)
+                
+                # Average the features to get a single representation
+                aggregated_features = chunk_features.mean(dim=0, keepdim=True)
+                return aggregated_features
+            except RuntimeError as e:
+                # If even a chunk is too long, fall back to truncating the original text
+                print(f"[WARNING] A text chunk was still too long. Falling back to truncation. Error: {e}")
+                tokens = clip.tokenize([text], truncate=True).to(self.device)
+                with torch.no_grad():
+                    return self.clip_model.encode_text(tokens)
+
     def forward(self, point_cloud, text):
         """Forward pass with real rendering and encoding"""
         # Render candidate views from point cloud
@@ -159,10 +211,8 @@ class DynamicViewSelection(nn.Module):
         # Encode views with CLIP
         view_features = self.encode_views_with_clip(rendered_images)
         
-        # Encode text with CLIP
-        text_tokens = clip.tokenize([text]).to(self.device)
-        with torch.no_grad():
-            text_features = self.clip_model.encode_text(text_tokens)
+        # Encode text with CLIP, handling long text
+        text_features = self._encode_text_with_clip(text)
         
         # Compute scores
         text_relevance, coverage, clip_alignment = self.compute_scores(

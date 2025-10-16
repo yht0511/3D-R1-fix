@@ -3,6 +3,7 @@
 import os, re, time, json, torch
 from collections import OrderedDict, Counter
 from tqdm import tqdm
+from torch.cuda.amp import autocast
 
 import utils.capeval.bleu.bleu   as capblue
 import utils.capeval.cider.cider as capcider
@@ -63,9 +64,18 @@ def evaluate(
     logout=print,
     curr_train_iter=-1,
 ):
+    # Unwrap the dataset if it's a Subset
+    dataset = dataset_loader.dataset
+    if hasattr(dataset, 'dataset'):
+        dataset = dataset.dataset
+    if hasattr(args, 'max_eval_batches') and args.max_eval_batches not in [None, -1]:
+        max_eval_batches = args.max_eval_batches
+    else:
+        max_eval_batches = -1
+
     device     = next(model.parameters()).device
-    tokenizer  = dataset_loader.dataset.tokenizer
-    annotations = dataset_loader.dataset.annotations
+    tokenizer  = dataset.tokenizer
+    annotations = dataset.annotations
     num_batches = len(dataset_loader)
     time_delta  = SmoothedValue(10)
 
@@ -97,7 +107,7 @@ def evaluate(
         
         # Use mixed precision if enabled
         if getattr(args, 'eval_use_fp16', False):
-            with torch.cuda.amp.autocast():
+            with autocast():
                 outputs = model(model_inp, is_eval=True, task_name="qa")
         else:
             outputs = model(model_inp, is_eval=True, task_name="qa")
@@ -151,6 +161,10 @@ def evaluate(
                 f"t {time_delta.avg:.2f}s; mem {mem:.1f} MB"
             )
         barrier()
+        if max_eval_batches > 0 and (bi + 1) >= max_eval_batches:
+            if is_primary():
+                logout(f"Reached max_eval_batches={max_eval_batches}, stopping evaluation early.")
+            break
     
     # Skip expensive metric computations if requested
     if getattr(args, 'eval_skip_metrics', False):

@@ -21,7 +21,7 @@ try:
         PointsRasterizer,
         AlphaCompositor,
         NormWeightedCompositor,
-        PulsarRenderer
+        # PulsarRenderer
     )
     from pytorch3d.structures import Meshes, Pointclouds
     from pytorch3d.ops import sample_points_from_meshes
@@ -31,6 +31,7 @@ except ImportError:
     PYTORCH3D_AVAILABLE = False
     print("Warning: PyTorch3D not available. Please install it with: pip install pytorch3d")
 
+DISABLE_PULSAR = True  # Set to True if Pulsar is not available
 
 class PointCloudRenderer(nn.Module):
     """
@@ -52,6 +53,11 @@ class PointCloudRenderer(nn.Module):
         self.point_size = point_size
         self.render_method = render_method
         
+        if DISABLE_PULSAR and render_method == "pulsar":
+            print("Pulsar renderer is disabled. Falling back to 'points' renderer.")
+            self.render_method = "points"
+            render_method = "points"
+
         # Initialize renderer based on method
         if render_method == "pulsar":
             self.renderer = self._init_pulsar_renderer()
@@ -378,7 +384,7 @@ def create_point_cloud_renderer(use_pytorch3d: bool = True,
         Point cloud renderer
     """
     if use_pytorch3d and PYTORCH3D_AVAILABLE:
-        return PyTorch3DPointCloudRenderer(
+        return PointCloudRenderer(
             image_size=image_size,
             device=device,
             **kwargs

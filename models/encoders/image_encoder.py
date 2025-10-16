@@ -10,7 +10,7 @@ class SigLIP2ImageEncoder(nn.Module):
     """
     
     def __init__(self, 
-                 model_name: str = "google/siglip-vit-large-patch14-384",
+                 model_name: str = "google/siglip2-large-patch16-384",
                  feature_dim: int = 1024,
                  output_dim: int = 256,
                  device: str = "cuda"):
@@ -22,9 +22,9 @@ class SigLIP2ImageEncoder(nn.Module):
         
         # Load SigLIP-2 model
         try:
-            from transformers import AutoProcessor, AutoModel
-            self.processor = AutoProcessor.from_pretrained(model_name)
-            self.model = AutoModel.from_pretrained(model_name)
+            from transformers import SiglipImageProcessor, SiglipModel
+            self.processor = SiglipImageProcessor.from_pretrained(model_name)
+            self.model = SiglipModel.from_pretrained(model_name)
             self.model.to(device)
             self.model.eval()
         except ImportError:
@@ -103,21 +103,23 @@ class SigLIP2ImageEncoder(nn.Module):
                 # Process with SigLIP-2
                 with torch.no_grad():
                     # Use the model's forward pass to get features
-                    outputs = self.model(processed_image, output_hidden_states=True)
+                    outputs = self.model.vision_model(
+                        pixel_values=processed_image,
+                        output_hidden_states=True,
+                        interpolate_pos_encoding=True
+                    )
                     
                     # Extract features from the last layer
-                    if hasattr(outputs, 'last_hidden_state'):
-                        features = outputs.last_hidden_state
-                    elif hasattr(outputs, 'pooler_output'):
+                    # Prioritize pooler_output for the final image representation
+                    if hasattr(outputs, 'pooler_output') and outputs.pooler_output is not None:
                         features = outputs.pooler_output
+                    elif hasattr(outputs, 'last_hidden_state'):
+                        # If no pooler_output, take the CLS token from the last hidden state
+                        features = outputs.last_hidden_state[:, 0, :]
                     else:
-                        # Fallback: use the first output
+                        # Fallback: use the first output, assuming it's the pooled output
                         features = outputs[0]
-                    
-                    # Global average pooling if needed
-                    if features.dim() > 2:
-                        features = F.adaptive_avg_pool2d(features, (1, 1)).squeeze(-1).squeeze(-1)
-                    
+
                     # Project to output dimension
                     features = self.feature_projection(features)
                     
@@ -174,4 +176,7 @@ class SigLIP2ImageEncoder(nn.Module):
         Returns:
             Encoded image features (B, output_dim)
         """
+        if images is None:
+            raise Warning("No images provided, returning None")
+            return None
         return self.encode_images(images)

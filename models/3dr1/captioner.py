@@ -248,7 +248,7 @@ class captioner(nn.Module):
             self.use_image = getattr(args, 'use_image', True)
             if self.use_image:
                 self.image_encoder = SigLIP2ImageEncoder(
-                    model_name="google/siglip-vit-large-patch14-384",
+                    model_name="google/siglip2-large-patch16-384",
                     feature_dim=1024,
                     output_dim=getattr(args, 'image_encoder_dim', 256),
                     device="cuda"
@@ -364,6 +364,7 @@ class captioner(nn.Module):
         if self.use_additional_encoders:
             # Depth encoder
             if self.depth_encoder is not None and "depth_maps" in inputs:
+                inputs["depth_maps"] = inputs["depth_maps"].to(net_device)
                 depth_features = self.depth_encoder(inputs["depth_maps"])
                 additional_features.append(depth_features)
             
@@ -400,7 +401,7 @@ class captioner(nn.Module):
             if selected_view_features is not None:
                 # Project view features to match encoder dimension
                 view_projection = nn.Linear(512, encoder_hidden_states.shape[-1]).to(net_device)
-                projected_views = view_projection(selected_view_features)
+                projected_views = view_projection(selected_view_features.float())
                 
                 # Concatenate with existing features (simplified approach)
                 # In practice, you might want to use attention or other fusion mechanisms

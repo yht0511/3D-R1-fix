@@ -172,6 +172,7 @@ class ScanNetBaseDataset(Dataset):
             np.zeros((1, 3), dtype=np.float32),
             np.ones((1, 3), dtype=np.float32),
         ]
+        self.args = args
         
         # Load scan names
         self.scan_names = self._load_scan_names()

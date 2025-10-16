@@ -7,7 +7,8 @@ from collections import OrderedDict
 from engine import do_train
 from models.model_general import CaptionNet
 from dataset.scannet_base_dataset import DatasetConfig
-from torch.multiprocessing import set_start_method
+from torch.multiprocessing import set_start_method, spawn
+from torch.utils.data import Subset
 
 from utils.io import resume_if_possible
 from utils.misc import my_worker_init_fn
@@ -144,6 +145,9 @@ def make_args_parser():
                        help="Skip expensive metric computations during evaluation")
     parser.add_argument("--eval_use_fp16", default=False, action="store_true",
                        help="Use mixed precision for evaluation to speed up inference")
+    parser.add_argument("--max_eval_batches", default=None, type=int,
+                       help="Maximum number of batches to evaluate (for quick eval during training). "
+                            "Set to None or -1 to evaluate full dataset. Recommended: 500-1000 for quick eval.")
     
     ##### Model Type Configuration #####
     parser.add_argument("--use_multimodal_model", default=False, action="store_true",
@@ -249,7 +253,7 @@ def build_dataset(args):
                 use_height=args.use_height,
                 augment=True,
                 use_additional_encoders=args.use_additional_encoders,
-                use_rl_training=args.use_rl_training,  # Pass RL training flag
+                # use_rl_training=args.use_rl_training,  # Pass RL training flag
             )
         )
         datasets['test'].append(
@@ -313,10 +317,12 @@ def main(local_rank, args):
     # testing phase
     if args.test_only:
 
-        try:
+        if args.test_ckpt:
             checkpoint = torch.load(args.test_ckpt, map_location=torch.device("cpu"))
+            print(checkpoint.keys())
+            print(f"loading model from {args.test_ckpt}")
             model.load_state_dict(checkpoint["model"], strict=False)
-        except:
+        else:
             print('test the model from scratch...')
         
         model_no_ddp = model.cuda()
@@ -329,7 +335,11 @@ def main(local_rank, args):
             )
         
         for test_loader in dataloaders['test']:
-            test_loader.dataset.eval_func(
+            dataset_to_eval = test_loader.dataset
+            if isinstance(dataset_to_eval, Subset):
+                dataset_to_eval = dataset_to_eval.dataset
+            
+            dataset_to_eval.eval_func(
                 args,
                 -1,
                 model,
@@ -406,7 +416,7 @@ def launch_distributed(args):
     if world_size == 1:
         main(local_rank=0, args=args)
     else:
-        torch.multiprocessing.spawn(main, nprocs=world_size, args=(args,))
+        spawn(main, nprocs=world_size, args=(args,))
 
 if __name__ == "__main__":
     args = make_args_parser()

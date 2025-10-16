@@ -250,6 +250,7 @@ class DepthAnythingV2Encoder(nn.Module):
             features = self._fallback_depth_encoding(depth_maps)
         
         # Project to output dimension
+        features = features.to(self.device)
         encoded_features = self.feature_projection(features)
         return encoded_features
     
