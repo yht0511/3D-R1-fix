@@ -105,9 +105,9 @@ def evaluate(
         # Use mixed precision if enabled
         if getattr(args, 'eval_use_fp16', False):
             with torch.cuda.amp.autocast():
-                outputs = model(model_inp, is_eval=True, task_name="densecap")
+                outputs = model(model_inp, is_eval=True, task_name="densecap", tokenizer=tokenizer)
         else:
-            outputs = model(model_inp, is_eval=True, task_name="densecap")
+            outputs = model(model_inp, is_eval=True, task_name="densecap", tokenizer=tokenizer)
         outputs = all_gather_dict(dict(output_ids=outputs["output_ids"]))
         batch   = all_gather_dict(batch)
 

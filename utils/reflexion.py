@@ -1,4 +1,6 @@
 import json
+import os
+import re
 from abc import ABC, abstractmethod
 from typing import Callable, List, Dict, Any, Optional, Tuple, Union
 from dataclasses import dataclass, field
@@ -9,6 +11,7 @@ from langchain_core.language_models.base import BaseLanguageModel
 from langchain_core.prompts import PromptTemplate
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
+from langchain_community.docstore import InMemoryDocstore
 from langchain.vectorstores.base import VectorStoreRetriever
 from langchain_core.runnables import Runnable
 from langchain_core.output_parsers import StrOutputParser
@@ -107,14 +110,23 @@ class Actor:
             formatted_memories = "\n- ".join(all_memories)
 
             # Formulate the prompt for the VLM
+            prompt_template = (
+                "You are a helpful 3D visual assistant. Your task is to follow the instruction. Please answer in English.\n"
+                "First, think about the instruction and the scene step-by-step inside the <think>...</think> block.\n"
+                "Then, provide your final answer inside the <answer>...</answer> block.\n\n"
+                "Instruction: {instruction}\n\n"
+            )
+            
             if formatted_memories:
-                prompt = (
-                    f"Instruction: {instruction}\n\n"
-                    f"Based on past attempts, consider the following insights:\n- {formatted_memories}\n\n"
-                    f"Now, attempt the instruction again."
+                prompt_template += (
+                    "Based on past attempts, consider the following insights:\n- {formatted_memories}\n\n"
+                    "Now, attempt the instruction again."
                 )
-            else:
-                prompt = f"Instruction: {instruction}"
+
+            prompt = prompt_template.format(
+                instruction=instruction, 
+                formatted_memories=formatted_memories
+            )
             prompts.append(prompt)
 
         # Call the external VLM function with the batch of prompts and original indices
@@ -145,12 +157,12 @@ class LLMEvaluator(BaseEvaluator):
             input_variables=["instruction", "answer"],
             template=(
                 "You are an impartial evaluator. Evaluate if the provided answer successfully "
-                "fulfills the given instruction.\n"
+                "fulfills the given instruction. The critique must be in English.\n"
                 "Instruction: {instruction}\n"
                 "Answer: {answer}\n\n"
                 "Provide your evaluation as a JSON object with three keys: "
                 "'passed' (boolean), 'score' (float from 0.0 to 1.0), and "
-                "'critique' (a brief explanation).\n"
+                "'critique' (a brief explanation in English).\n"
                 "JSON:"
             )
         )
@@ -158,26 +170,35 @@ class LLMEvaluator(BaseEvaluator):
 
     def evaluate(self, trajectories: List[Trajectory]) -> List[EvaluationResult]:
         """
-        Evaluates a batch of trajectories using the LLM.
+        Evaluates a batch of trajectories using the LLM. It includes a retry mechanism
+        and robust parsing for JSON responses that might be wrapped in markdown.
         """
         results = []
         for trajectory in trajectories:
-            response = self.chain.invoke({
+            raw_response = self.chain.invoke({
                 "instruction": trajectory.instruction,
                 "answer": trajectory.answer
             })
             try:
-                result = json.loads(response)
+                # Use regex to robustly extract JSON from markdown code blocks
+                match = re.search(r"```json\s*([\s\S]+?)\s*```", raw_response)
+                if match:
+                    json_str = match.group(1)
+                else:
+                    json_str = raw_response
+
+                result = json.loads(json_str)
+                
                 results.append(EvaluationResult(
                     passed=result.get("passed", False),
-                    score=result.get("score", 0.0),
+                    score=float(result.get("score", 0.0)),
                     critique=result.get("critique", "No critique provided.")
                 ))
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError) as e:
                 results.append(EvaluationResult(
                     passed=False,
                     score=0.0,
-                    critique=f"Evaluation failed due to invalid JSON response: {response}"
+                    critique=f"Evaluation failed due to parsing error: {e}. Raw response: {raw_response}"
                 ))
         return results
 
@@ -197,12 +218,12 @@ class LLMSelfReflector(BaseSelfReflector):
             template=(
                 "You are a self-reflection expert. You analyze a failed attempt to "
                 "complete an instruction and generate a concise, actionable insight to "
-                "guide the next attempt.\n"
+                "guide the next attempt. The reflection must be in English.\n"
                 "Instruction: {instruction}\n"
                 "Answer: {answer}\n"
                 "Critique of Failure: {critique}\n\n"
                 "Based on this, provide a short, memorable reflection (1-2 sentences) "
-                "on what to do differently next time.\n"
+                "on what to do differently next time. The reflection must be in English.\n"
                 "Reflection:"
             )
         )
@@ -239,6 +260,7 @@ class ReflexionAgent:
         evaluator: BaseEvaluator,
         self_reflector: BaseSelfReflector,
         long_term_memory_retriever: VectorStoreRetriever,
+        vector_store_path: Optional[str] = None,
         max_iterations: int = 5
     ):
         """
@@ -249,11 +271,13 @@ class ReflexionAgent:
             evaluator: The evaluator component.
             self_reflector: The self-reflector component.
             long_term_memory_retriever: The retriever for long-term memory.
+            vector_store_path: Path to save/load the vector store.
         """
         self.actor = actor
         self.evaluator = evaluator
         self.self_reflector = self_reflector
         self.long_term_memory = long_term_memory_retriever.vectorstore
+        self.vector_store_path = vector_store_path
         self.max_iterations = max_iterations
 
     def run(self, instructions: List[str], max_trials: Optional[int] = None) -> List[List[Trial]]:
@@ -274,6 +298,7 @@ class ReflexionAgent:
         short_term_memories = [[] for _ in range(num_instructions)]
         trials: List[List[Trial]] = [[] for _ in range(num_instructions)]
         active_indices = list(range(num_instructions))
+        memory_updated = False
 
         for t in range(max_trials):
             if not active_indices:
@@ -315,20 +340,23 @@ class ReflexionAgent:
             # Add all reflections from this batch to long-term memory
             if reflections_for_ltm:
                 self.long_term_memory.add_documents(reflections_for_ltm)
+                memory_updated = True
 
             # Update the list of active indices for the next trial
             active_indices = [i for i in active_indices if i not in newly_passed_indices]
         
+        if self.vector_store_path and memory_updated:
+            print(f"Saving updated long-term memory to {self.vector_store_path}...")
+            self.long_term_memory.save_local(self.vector_store_path)
+
         return trials
 
 
-def get_model_by_name(name: str) -> BaseLanguageModel:
-    """Utility function to get a LangChain LLM by name.
-    Currently supports 'openai-gpt-3.5-turbo' and 'openai-gpt-4' models.
-    """
+def get_model_by_name(name: str, api_key: Optional[str] = None, base_url: Optional[str] = None) -> BaseLanguageModel:
+    """Utility function to get a LangChain LLM by name, with optional API key and base URL."""
     if name.startswith("openai-"):
         model_name = name[len("openai-"):]
-        return ChatOpenAI(name=model_name, temperature=0)
+        return ChatOpenAI(model=model_name, temperature=0, api_key=api_key, base_url=base_url)
     else:
         raise ValueError(f"Unsupported model name: {name}")
 
@@ -337,20 +365,44 @@ def build_agent(actor_vlm_callable: Callable[[List[str], List[int]], List[str]],
           reflector_llm: Union[BaseLanguageModel, str],
           max_iterations: int = 5,
           vector_store_path: Optional[str] = None) -> ReflexionAgent:
-    """Builds a ReflexionAgent instance with the given components.
-    """
+    """Builds a ReflexionAgent instance with the given components."""
+    if os.getenv("OPENAI_API_KEY"):
+        openai_api_key = os.getenv("OPENAI_API_KEY")
+        print("Using OPENAI_API_KEY from environment variable.")
+    else:
+        openai_api_key = None
+    if os.getenv("OPENAI_API_BASE"):
+        openai_api_base = os.getenv("OPENAI_API_BASE")
+        print("Using OPENAI_API_BASE from environment variable.")
+    else:
+        openai_api_base = None
     # Resolve string model names to LLM instances if necessary
     if isinstance(evaluator_llm, str):
-        evaluator_llm = get_model_by_name(evaluator_llm)
+        evaluator_llm = get_model_by_name(evaluator_llm, api_key=openai_api_key, base_url=openai_api_base)
     if isinstance(reflector_llm, str):
-        reflector_llm = get_model_by_name(reflector_llm)
+        reflector_llm = get_model_by_name(reflector_llm, api_key=openai_api_key, base_url=openai_api_base)
+    
     # Setup embeddings for vector store
-    embeddings = OpenAIEmbeddings()
+    embeddings = OpenAIEmbeddings(api_key=openai_api_key, base_url=openai_api_base)
+
     # Setup long-term memory vector store
-    if vector_store_path:
-        long_term_memory = FAISS.load_local(vector_store_path, embeddings)
+    if vector_store_path and os.path.exists(vector_store_path):
+        long_term_memory = FAISS.load_local(vector_store_path, embeddings, allow_dangerous_deserialization=True)
     else:
-        long_term_memory = FAISS.from_documents([], embeddings)
+        # To initialize an empty FAISS index, we need to know the embedding dimension.
+        # We can get this by embedding a dummy text.
+        embedding_dim = len(embeddings.embed_query("dummy text"))
+        
+        # Manually create an empty FAISS index
+        import faiss
+        index = faiss.IndexFlatL2(embedding_dim)
+        long_term_memory = FAISS(
+            embedding_function=embeddings,
+            index=index,
+            docstore=InMemoryDocstore(),
+            index_to_docstore_id={}
+        )
+
     # Create retriever
     memory_retriever = long_term_memory.as_retriever(search_kwargs={"k": 5})
     # Initialize components
@@ -359,5 +411,12 @@ def build_agent(actor_vlm_callable: Callable[[List[str], List[int]], List[str]],
     evaluator = LLMEvaluator(evaluator_llm)
     self_reflector = LLMSelfReflector(reflector_llm)
     # Build the agent
-    agent = ReflexionAgent(actor, evaluator, self_reflector, memory_retriever, max_iterations=max_iterations)
+    agent = ReflexionAgent(
+        actor, 
+        evaluator, 
+        self_reflector, 
+        memory_retriever, 
+        vector_store_path=vector_store_path,
+        max_iterations=max_iterations
+    )
     return agent

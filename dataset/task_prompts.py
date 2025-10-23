@@ -40,22 +40,22 @@ TASK_PROPMT = {
     ],
     'qa': [
         dict(
-            instruction='### human: given the 3D scene, answer the question: "{question}" ### assistant:',
+            instruction='### human: given the 3D scene, answer the question: "{question}" Please answer in English. ### assistant:',
             answer='{answer}',
             do_localize=False
         ),
         dict(
-            instruction='### human: answer this quesiton according to the given 3D scene: "{question}" ### assistant:',
+            instruction='### human: answer this quesiton according to the given 3D scene: "{question}" Please answer in English. ### assistant:',
             answer='{answer}',
             do_localize=False
         ),
         dict(
-            instruction='### human: answer the question: "{question}" with the related object locations in the input 3D scene. ### assistant:',
+            instruction='### human: answer the question: "{question}" with the related object locations in the input 3D scene. Please answer in English. ### assistant:',
             answer='the answer is: {answer}, and the related objects are localized at {locations}',
             do_localize=True
         ),
         dict(
-            instruction='### human: given the 3D scene, localize all the related objects first, then answer the question: "{question}" ### assistant:',
+            instruction='### human: given the 3D scene, localize all the related objects first, then answer the question: "{question}" Please answer in English. ### assistant:',
             answer='the related objects are localized at {locations}, the answer is: {answer}',
             do_localize=True
         ),
@@ -213,4 +213,3 @@ def format_think(text: str) -> str:
         Formatted thinking string
     """
     return THINK_FORMAT.format(text)
-

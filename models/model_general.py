@@ -80,7 +80,17 @@ class CaptionNet(nn.Module):
                         else:
                             sub_batch[key] = value 
                     
-                    sub_batch['instruction'] = prompts
+                    # Tokenize the new prompts from the reflexion agent before passing to the captioner
+                    tokenized_prompts = tokenizer(
+                        prompts,
+                        return_tensors='pt',
+                        padding=True,
+                        truncation=True,
+                        max_length=512  # Use a reasonable max length for the prompts
+                    ).to(outputs['box_corners'].device)
+
+                    sub_batch['instruction'] = tokenized_prompts.input_ids
+                    sub_batch['instruction_mask'] = tokenized_prompts.attention_mask
 
                     # Create a sub-version of the detector outputs for the captioner
                     sub_detector_outputs = {}
@@ -105,14 +115,21 @@ class CaptionNet(nn.Module):
                     )
                     return decoded_outputs
 
-                original_instructions = batch_data_label['instruction']
-                
+                # Ensure instructions are strings, not tensors
+                if isinstance(batch_data_label['instruction'], torch.Tensor):
+                    original_instructions = tokenizer.batch_decode(
+                        batch_data_label['instruction'], 
+                        skip_special_tokens=True
+                    )
+                else:
+                    original_instructions = batch_data_label['instruction']
+
                 agent = reflexion.build_agent(
                     actor_vlm_callable=predict,
                     evaluator_llm=self.reflexion_evaluator_llm,
                     reflector_llm=self.reflexion_reflection_llm,
                     max_iterations=self.reflexion_max_iterations,
-                    vector_store_path=self.reflexion_vector_store_path
+                    vector_store_path=self.reflexion_vector_store_path,
                 )
                 
                 all_trials = agent.run(original_instructions)

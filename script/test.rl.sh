@@ -1,0 +1,45 @@
+export OPENAI_API_KEY="sk-6Xk5tVFnk4CkiKzYcbT6aHhhvjHciVizh9J60QWamDQybIl9"
+export OPENAI_API_BASE="https://api.gptgod.online/v1/"
+
+python main.py \
+    --checkpoint_dir ./checkpoints/fast_eval \
+    --dataset scenecold_dataset \
+    --vocab "qwen/Qwen2.5-7B" \
+    --qformer_vocab "bert-large-uncased" \
+    --captioner 3dr1 \
+    --detector point_encoder \
+    --max_des_len 256 \
+    --max_gen_len 64 \
+    --batchsize_per_gpu 1 \
+    --base_lr 1e-4 \
+    --final_lr 1e-6 \
+    --weight_decay 0.01 \
+    --clip_gradient 1.0 \
+    --warm_lr 1e-7 \
+    --warm_lr_epochs 10 \
+    --max_epoch 50 \
+    --log_every 10 \
+    --save_every 1000 \
+    --eval_every_iteration 2000 \
+    --start_eval_after 1000 \
+    --criterion "CiDEr" \
+    --use_color \
+    --use_additional_encoders \
+    --use_depth \
+    --use_image \
+    --use_normal \
+    --depth_encoder_dim 256 \
+    --image_encoder_dim 256 \
+    --use_lora \
+    --lora_r 16 \
+    --lora_alpha 32 \
+    --lora_dropout 0.1 \
+    --enable_dynamic_views \
+    --view_selection_weight 0.05 \
+    --seed 42 \
+    --use_reflexion \
+    --eval_batch_size 1 \
+    --eval_max_samples 1 \
+    --max_eval_batches 1 \
+    --test_only \
+    --test_ckpt ./checkpoints/checkpoint_rl.pth

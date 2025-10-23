@@ -33,4 +33,10 @@ python main.py \
     --lora_dropout 0.1 \
     --enable_dynamic_views \
     --view_selection_weight 0.05 \
-    --seed 42 --test_only --test_ckpt ./checkpoints/checkpoint_sft.pth 
+    --seed 42 \
+    --use_reflexion \
+    --eval_batch_size 1 \
+    --eval_max_samples 1 \
+    --max_eval_batches 1 \
+    --test_only \
+    --test_ckpt ./checkpoints/checkpoint_sft.pth
