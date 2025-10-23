@@ -168,9 +168,20 @@ def make_args_parser():
     ##### Distributed #####
     parser.add_argument("--ngpus", default=1, type=int, help='number of gpus')
     parser.add_argument("--dist_url", default='tcp://localhost:12345', type=str)
-    
+
+    ##### Reflexion #####
+    parser.add_argument("--use_reflexion", default=False, action="store_true",
+                       help="Enable reflexion during inference.")
+    parser.add_argument("--reflexion_evaluator_llm", default="openai-gpt-4", type=str,
+                       help="The LLM backend for reflexion evaluator.")
+    parser.add_argument("--reflexion_reflector_llm", default="openai-gpt-4", type=str,
+                       help="The LLM backend for reflexion reflector.")
+    parser.add_argument("--reflexion_max_iterations", default=3, type=int,
+                       help="Maximum number of iterations for reflexion.")
+
     args = parser.parse_args()
     args.use_height = not args.no_height
+
     
     return args
 

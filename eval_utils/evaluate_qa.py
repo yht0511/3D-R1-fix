@@ -188,4 +188,3 @@ def evaluate(
             json.dump(corpus, f, indent=2)
 
     return metrics
-

@@ -105,12 +105,15 @@ def evaluate(
         # Clear cache before model forward pass
         torch.cuda.empty_cache()
         
+        # print instruction
+        print("instruction:",tokenizer.batch_decode(batch['instruction'], skip_special_tokens=True))
+
         # Use mixed precision if enabled
         if getattr(args, 'eval_use_fp16', False):
             with autocast():
-                outputs = model(model_inp, is_eval=True, task_name="qa")
+                outputs = model(model_inp, is_eval=True, task_name="qa", tokenizer=tokenizer)
         else:
-            outputs = model(model_inp, is_eval=True, task_name="qa")
+            outputs = model(model_inp, is_eval=True, task_name="qa", tokenizer=tokenizer)
         outputs = all_gather_dict(dict(output_ids=outputs["output_ids"]))
         batch   = all_gather_dict(batch)
 
